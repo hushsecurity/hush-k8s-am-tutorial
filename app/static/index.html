@@ -336,7 +336,8 @@
   let lastStory = "";
   // rotationBase's memory when browser storage is unavailable.
   const rotationBases = {};
-  // What each button last did ({pending, ok, error}), and the open "run it yourself" commands.
+  // What each button last did ({pending, ok, error}; once ok, at: when, before: the app's pods then,
+  // and doneAt: when its result showed), and the open "run it yourself" commands.
   const runs = {};
   const openByHand = new Set();
   // Whether step 2 deployed refunds, so leaving it removes refunds even before its pod reports.
@@ -408,14 +409,43 @@
 
   // A button the dashboard carries out, with the kubectl command that does the same.
   // What each button does, at a glance: start, scale up or down, restart.
+  const RESULT_WAIT_MS = 120000;
+  // The buttons the step shows: a button's run is kept only while it is shown.
+  const shownRuns = new Set();
+  const DONE_NOTE_MS = 5000;
   const RUN_ICONS = { "try-refunds": "▶", "deploy-refunds": "▶", "scale-up": "+", "scale-down": "−", "restart": "↻", "restart-refunds": "↻", "retry-refunds": "↻" };
 
+  const podNames = (app) => ((status && status.pods) || []).filter((pod) => pod.app === app).map((pod) => pod.pod);
+
+  // Whether the table shows what a button's request did: the app at the replicas
+  // asked for, or, after a restart, only pods started since the click.
+  function requestDone(request, before) {
+    const pods = podNames(request.app);
+    if (request.action === "scale") return pods.length === request.replicas;
+    return pods.length > 0 && pods.every((pod) => !before.includes(pod));
+  }
+
+  // Until the table shows the request's result, or RESULT_WAIT_MS, the button
+  // keeps spinning, as new pods can take a while to start and report; it stays
+  // clickable, as a retry may be just what is needed. Then "Done" shows for
+  // DONE_NOTE_MS.
   function run(id, label, request, command) {
-    const state = runs[id] || {};
-    const icon = state.pending ? `<span class="spin" aria-hidden="true"></span>` : `<span class="ico" aria-hidden="true">${RUN_ICONS[id] || "▶"}</span>`;
+    shownRuns.add(id);
+    let state = runs[id] || {};
+    if (state.ok && !state.doneAt && requestDone(request, state.before)) state.doneAt = Date.now();
+    if (state.doneAt && Date.now() - state.doneAt > DONE_NOTE_MS) {
+      delete runs[id];
+      state = {};
+    }
+    const waiting = state.ok && !state.doneAt;
+    const late = waiting && Date.now() - state.at > RESULT_WAIT_MS;
+    const spinning = state.pending || (waiting && !late);
+    const icon = spinning ? `<span class="spin" aria-hidden="true"></span>` : `<span class="ico" aria-hidden="true">${RUN_ICONS[id] || "▶"}</span>`;
     const note = state.pending ? "Working…"
       : state.error ? `<span class="err">${esc(state.error)}</span>`
-      : state.ok ? "Done. Watch the table." : "";
+      : state.doneAt ? "Done. Watch the table."
+      : late ? "Taking longer than usual. Keep watching the table."
+      : waiting ? "Waiting for the result in the table…" : "";
     return `<div class="run"><button class="btn primary" type="button" data-run="${id}"
         data-request="${esc(JSON.stringify(request))}"${state.pending ? " disabled" : ""}>${icon}${label}</button>
         <span class="run-note">${note}</span></div>
@@ -424,6 +454,8 @@
 
   async function startRun(button) {
     const id = button.dataset.run;
+    const request = JSON.parse(button.dataset.request);
+    const before = podNames(request.app);
     runs[id] = { pending: true };
     render();
     try {
@@ -432,13 +464,12 @@
         method: "POST", headers: { "Content-Type": "application/json" }, body: button.dataset.request,
       });
       const reply = await response.json().catch(() => ({}));
-      runs[id] = response.ok ? { ok: true } : { error: reply.error || `HTTP ${response.status}` };
+      runs[id] = response.ok ? { ok: true, at: Date.now(), before } : { error: reply.error || `HTTP ${response.status}` };
       if (response.ok && id === "try-refunds") refundsTried = true;
     } catch (error) {
       runs[id] = { error: "Dashboard unreachable" };
     }
     render();
-    if (runs[id].ok) setTimeout(() => { if (runs[id] && runs[id].ok) { delete runs[id]; render(); } }, 5000);
   }
 
   // ---- What the reports say ------------------------------------------------
@@ -534,6 +565,7 @@
   }
 
   function renderStory(facts) {
+    shownRuns.clear();
     const { cfg, billing, refunds } = facts;
     if (STEPS[step].key === "rotate" && billing.pods.length > 1) billingScaledUp = true;
     const ns = cfg.namespace || "<namespace>";
@@ -646,6 +678,7 @@
     }
 
     const html = eyebrow + body + nav(facts);
+    for (const id of Object.keys(runs)) if (id !== "leave" && !shownRuns.has(id)) delete runs[id];
     // Re-render only on change, so a click on Copy is never lost.
     if (html !== lastStory) {
       document.getElementById("story").innerHTML = html;
