@@ -30,10 +30,10 @@ spec:
 apiVersion: am.hush.security/v1alpha1
 kind: AccessPrivilege
 metadata:
-  name: {{ include "hush-am-tutorial.fullname" . }}-readwrite-all
+  name: {{ include "hush-am-tutorial.privilegeName" (list . "readwrite-all") }}
   namespace: {{ .Values.hush.namespace }}
 spec:
-  name: {{ include "hush-am-tutorial.fullname" . }}-readwrite-all
+  name: {{ include "hush-am-tutorial.privilegeName" (list . "readwrite-all") }}
   type: postgres
   description: {{ printf "Read and write access to the invoices table of the tutorial in namespace %s" .Release.Namespace | quote }}
   config:
@@ -48,10 +48,10 @@ spec:
 apiVersion: am.hush.security/v1alpha1
 kind: AccessPrivilege
 metadata:
-  name: {{ include "hush-am-tutorial.fullname" . }}-read-all
+  name: {{ include "hush-am-tutorial.privilegeName" (list . "read-all") }}
   namespace: {{ .Values.hush.namespace }}
 spec:
-  name: {{ include "hush-am-tutorial.fullname" . }}-read-all
+  name: {{ include "hush-am-tutorial.privilegeName" (list . "read-all") }}
   type: postgres
   description: {{ printf "Read access to the invoices table of the tutorial in namespace %s" .Release.Namespace | quote }}
   config:
@@ -68,15 +68,15 @@ spec:
 apiVersion: am.hush.security/v1alpha1
 kind: AccessPolicy
 metadata:
-  name: {{ include "hush-am-tutorial.appName" (list $ $app) }}
+  name: {{ include "hush-am-tutorial.policyName" (list $ $app) }}
   namespace: {{ $.Values.hush.namespace }}
 spec:
-  name: {{ include "hush-am-tutorial.appName" (list $ $app) }}
+  name: {{ include "hush-am-tutorial.policyName" (list $ $app) }}
   description: {{ printf "Inject Postgres credentials into the tutorial %s app in namespace %s" $app $.Release.Namespace | quote }}
   accessCredentialRef:
     name: {{ $.Values.hush.credentialName }}
   accessPrivilegeRefs:
-    - name: {{ include "hush-am-tutorial.fullname" $ }}-{{ $cfg.privilege }}
+    - name: {{ include "hush-am-tutorial.privilegeName" (list $ $cfg.privilege) }}
   attestationCriteria:
     - type: "k8s:ns"
       value: {{ $.Release.Namespace }}

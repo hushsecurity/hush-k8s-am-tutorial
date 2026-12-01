@@ -34,7 +34,7 @@ spec:
             - |
               set -u
               HUSH_NS={{ .Values.hush.namespace }}
-              POLICIES="{{ range $app := include "hush-am-tutorial.policyApps" . | splitList " " | compact }}{{ include "hush-am-tutorial.appName" (list $ $app) }} {{ end }}"
+              POLICIES="{{ range $app := include "hush-am-tutorial.policyApps" . | splitList " " | compact }}{{ include "hush-am-tutorial.policyName" (list $ $app) }} {{ end }}"
 
               for POLICY in $POLICIES; do
                 echo "Waiting for Hush AM to reconcile AccessPolicy/${POLICY}..."

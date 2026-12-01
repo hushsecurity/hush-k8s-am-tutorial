@@ -94,7 +94,7 @@ rules:
     resources: ["accesspolicies"]
     resourceNames:
       {{- range $app := include "hush-am-tutorial.policyApps" . | splitList " " | compact }}
-      - {{ include "hush-am-tutorial.appName" (list $ $app) | quote }}
+      - {{ include "hush-am-tutorial.policyName" (list $ $app) | quote }}
       {{- end }}
     verbs: ["get"]
 ---

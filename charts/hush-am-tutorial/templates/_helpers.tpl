@@ -31,9 +31,22 @@
 {{- printf "%s.%s.svc.cluster.local" (include "hush-am-tutorial.postgresName" .) .Release.Namespace -}}
 {{- end -}}
 
-{{- /* Deployment and AccessPolicy name of an app; takes (list $ appName). */ -}}
+{{- /* Deployment name of an app; takes (list $ appName). */ -}}
 {{- define "hush-am-tutorial.appName" -}}
 {{- printf "%s-%s" (include "hush-am-tutorial.fullname" (index . 0)) (index . 1) -}}
+{{- end -}}
+
+{{- /* Name in Hush of an app's policy; takes (list $ appName). */ -}}
+{{- define "hush-am-tutorial.policyName" -}}
+{{- $cfg := index (index . 0).Values.apps (index . 1) -}}
+{{- default (include "hush-am-tutorial.appName" .) $cfg.policyName -}}
+{{- end -}}
+
+{{- /* Name in Hush of a privilege; takes (list $ key), key being readwrite-all or read-all. */ -}}
+{{- define "hush-am-tutorial.privilegeName" -}}
+{{- $root := index . 0 -}}
+{{- $key := index . 1 -}}
+{{- default (printf "%s-%s" (include "hush-am-tutorial.fullname" $root) $key) (index (default dict $root.Values.hush.privilegeNames) $key) -}}
 {{- end -}}
 
 {{- /* Space-separated names of the apps the chart grants a policy. */ -}}
@@ -70,15 +83,15 @@
   "deployment" (include "hush-am-tutorial.appName" (list $ $app))
   "serviceAccount" (include "hush-am-tutorial.appServiceAccountName" (list $ $app))
   "replicas" (hasKey $cfg "replicas" | ternary $cfg.replicas 1)
-  "policy" (ternary (include "hush-am-tutorial.appName" (list $ $app)) "" (not (empty $cfg.privilege)))
-  "privilege" (ternary (printf "%s-%s" (include "hush-am-tutorial.fullname" $) ($cfg.privilege | default "")) "" (not (empty $cfg.privilege)))) -}}
+  "policy" (include "hush-am-tutorial.policyName" (list $ $app))
+  "grant" (get (dict "readwrite-all" "rw" "read-all" "ro") ($cfg.privilege | default ""))) -}}
 {{- end -}}
 {{- toJson (dict
   "namespace" .Release.Namespace
   "release" .Release.Name
   "hushNamespace" .Values.hush.namespace
   "credential" .Values.hush.credentialName
-  "privileges" (list (printf "%s-readwrite-all" (include "hush-am-tutorial.fullname" .)) (printf "%s-read-all" (include "hush-am-tutorial.fullname" .)))
+  "privileges" (list (include "hush-am-tutorial.privilegeName" (list . "readwrite-all")) (include "hush-am-tutorial.privilegeName" (list . "read-all")))
   "dashboard" (dict "service" (include "hush-am-tutorial.dashboardName" .) "port" .Values.dashboard.port)
   "apps" $apps) -}}
 {{- end -}}

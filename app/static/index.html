@@ -646,7 +646,7 @@
           resources or with Terraform.</p>
         <ol class="actions">
           ${action(refunds.admitted, `<p>In the Hush UI, under <b>Access &gt; Policies</b>, create a policy with:</p><table class="fields">
-              <tr><th>Name</th><td>${val(app.deployment)}<br><span class="hint">any name</span></td></tr>
+              <tr><th>Name</th><td>${val(app.policy)}<br><span class="hint">any name</span></td></tr>
               <tr><th>Application</th><td>Postgres</td></tr>
               <tr><th>Application connector</th><td>${val(cfg.credential)}<br><span class="hint">registered by the tutorial</span></td></tr>
               <tr><th>Privilege</th><td>your choice:<br>${val(privileges[1])}<br>${val(privileges[0])}</td></tr>
@@ -689,8 +689,7 @@
   // ---- The table -----------------------------------------------------------
 
   function grantOf(app) {
-    if (!app.privilege) return "ui";
-    return /readwrite/.test(app.privilege) ? "rw" : "ro";
+    return app.grant || "ui";
   }
 
   // An app whose access is chosen in the Hush UI: what its pod's attempts show it got.

@@ -35,7 +35,11 @@ client:
 
 # Example services, each running the same client as its own service account.
 # An app with a privilege is granted its own AccessPolicy with that
-# AccessPrivilege; one without gets no policy from the chart.
+# AccessPrivilege; one without gets no policy from the chart. policyName names
+# the app's policy in Hush, or the name the page suggests for one created in
+# the Hush UI; it defaults to the app's deployment name. Names set here and
+# under hush must be valid Kubernetes names (lowercase letters, digits and -)
+# and unique in the Hush namespace.
 apps:
   billing:
     privilege: readwrite-all
@@ -79,3 +83,7 @@ hush:
   # Postgres host as seen by the Hush UAM API; defaults to the service DNS name.
   postgresHost: ""
   sslMode: disable
+  # Names of the two privileges in Hush; they default to <fullname>-<key>.
+  privilegeNames:
+    readwrite-all: ""
+    read-all: ""
