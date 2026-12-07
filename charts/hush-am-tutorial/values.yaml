@@ -71,6 +71,12 @@ dashboard:
   # ingress: the password is otherwise sent in the clear.
   basicAuth:
     existingSecret: ""
+  # For a page several people share: whenever another browser has the
+  # tutorial open and used it in the last 15 minutes, the page says so at its
+  # top, with how long ago. Start over tells of those open and used in the
+  # last hour. Leave it off for a tutorial you go through alone.
+  presence:
+    enabled: false
 
 hooks:
   kubectlImage: alpine/kubectl:1.33.4

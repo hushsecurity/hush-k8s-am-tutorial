@@ -46,6 +46,13 @@ BASIC_AUTH = "BASIC_AUTH_USERNAME" in os.environ or "BASIC_AUTH_PASSWORD" in os.
 BASIC_AUTH_CREDENTIALS = "{}:{}".format(
     os.getenv("BASIC_AUTH_USERNAME", ""), os.getenv("BASIC_AUTH_PASSWORD", "")
 ).encode("utf-8")
+# For a page several people share: each sees that other browsers use it. A
+# browser is told of while one of its pages (tabs) checked in lately and it was
+# used within the hour.
+PRESENCE = os.getenv("PRESENCE") == "true"
+PRESENCE_OPEN = 3 * 60
+PRESENCE_KEPT = 60 * 60
+MAX_ID_LENGTH = 64
 
 
 def now_iso() -> str:
@@ -142,7 +149,48 @@ class State:
             }
 
 
+class Presence:
+    """The browsers on the page: when the reader last did something in each, and
+    its pages open, each with when it last checked in. A page checks in with
+    every status it asks for, and says when it closes."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.browsers = {}
+
+    def check_in(self, browser: str, page: str, acted: bool = False) -> None:
+        at = time.monotonic()
+        with self.lock:
+            entry = self.browsers.setdefault(browser, {"active": None, "pages": {}})
+            entry["pages"] = {p: t for p, t in entry["pages"].items() if at - t <= PRESENCE_OPEN}
+            entry["pages"][page] = at
+            if acted:
+                entry["active"] = at
+
+    def gone(self, browser: str, page: str) -> None:
+        with self.lock:
+            entry = self.browsers.get(browser)
+            if entry:
+                entry["pages"].pop(page, None)
+
+    def others(self, browser) -> list:
+        """The other browsers open and used within the hour, most recent first:
+        how many seconds ago. Closed and quiet ones are forgotten."""
+        at = time.monotonic()
+        with self.lock:
+            found = []
+            for key, entry in list(self.browsers.items()):
+                is_open = any(at - t <= PRESENCE_OPEN for t in entry["pages"].values())
+                recent = entry["active"] is not None and at - entry["active"] <= PRESENCE_KEPT
+                if not is_open and not recent:
+                    del self.browsers[key]
+                elif is_open and recent and key != browser:
+                    found.append({"ago": int(at - entry["active"])})
+            return sorted(found, key=lambda other: other["ago"])
+
+
 STATE = State()
+PRESENCE_STATE = Presence()
 
 
 def patch_deployment(name: str, subresource: str, patch: dict, content_type: str) -> None:
@@ -280,7 +328,13 @@ class PageHandler(Handler):
             self._ask_to_sign_in()
             return
         if self.path == "/status":
-            self._send_json(200, STATE.snapshot())
+            snapshot = STATE.snapshot()
+            if PRESENCE:
+                ids = self._page_ids()
+                if ids:
+                    PRESENCE_STATE.check_in(*ids)
+                snapshot["others"] = PRESENCE_STATE.others(ids[0] if ids else None)
+            self._send_json(200, snapshot)
         elif self.path == "/healthz":
             self._send(200, b"ok", "text/plain")
         elif self.path in ("/", "/index.html"):
@@ -303,10 +357,42 @@ class PageHandler(Handler):
         content_type = (self.headers.get("Content-Type") or "").split(";")[0].strip()
         return host in LOCAL_HOSTS + EXTRA_HOSTS and content_type == "application/json"
 
+    def _page_ids(self):
+        """The browser and the page (tab) in it that sent a request, if it says."""
+        browser = self.headers.get("X-Tutorial-Browser") or ""
+        page = self.headers.get("X-Tutorial-Page") or ""
+        if browser and page and len(browser) <= MAX_ID_LENGTH and len(page) <= MAX_ID_LENGTH:
+            return browser, page
+        return None
+
+    def _refuse_unless_from_page(self) -> bool:
+        if self._from_page():
+            return False
+        where = "its usual address" if EXTRA_HOSTS else "localhost"
+        self._send_json(403, {"error": f"open the page through {where} to use its buttons"})
+        return True
+
+    def _presence(self) -> None:
+        """The page says the reader did something on it, or that it's closing."""
+        # The body says nothing more; read, so that it isn't left on the connection.
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self._send_json(400, {"error": "bad Content-Length"})
+            return
+        self.rfile.read(max(0, min(length, MAX_REQUEST_BYTES)))
+        if self._refuse_unless_from_page():
+            return
+        ids = self._page_ids()
+        if PRESENCE and ids:
+            if self.path == "/active":
+                PRESENCE_STATE.check_in(*ids, acted=True)
+            else:
+                PRESENCE_STATE.gone(*ids)
+        self._send_json(200, {"enabled": PRESENCE})
+
     def _action(self) -> None:
-        if not self._from_page():
-            where = "its usual address" if EXTRA_HOSTS else "localhost"
-            self._send_json(403, {"error": f"open the page through {where} to use its buttons"})
+        if self._refuse_unless_from_page():
             return
         try:
             done = run_action(self._read_json())
@@ -325,13 +411,16 @@ class PageHandler(Handler):
         self._send_json(200, {"ok": True})
 
     def do_POST(self):
+        if self.path not in ("/action", "/active", "/gone"):
+            self._send(404, b"not found", "text/plain")
+            return
+        if not self._signed_in():
+            self._ask_to_sign_in()
+            return
         if self.path == "/action":
-            if not self._signed_in():
-                self._ask_to_sign_in()
-                return
             self._action()
         else:
-            self._send(404, b"not found", "text/plain")
+            self._presence()
 
 
 class ReportHandler(Handler):

@@ -57,6 +57,10 @@ spec:
                   name: {{ . }}
                   key: password
             {{- end }}
+            {{- if .Values.dashboard.presence.enabled }}
+            - name: PRESENCE
+              value: "true"
+            {{- end }}
           ports:
             - containerPort: {{ .Values.dashboard.port }}
               name: http

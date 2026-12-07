@@ -247,6 +247,7 @@
   dialog .warn { margin-top: 0; }
   dialog .nav-row { justify-content: flex-end; }
   #start-over-confirm { display: inline-flex; align-items: center; gap: 8px; }
+  #presence { margin: 0; border-radius: 0; text-align: center; font-size: 14px; padding: 8px 24px; }
 </style>
 </head>
 <body>
@@ -263,6 +264,7 @@
   <form method="dialog">
     <h2 id="start-over-title">Start over?</h2>
     <p>The apps restart as they were installed, and the tutorial returns to step 1.</p>
+    <p class="warn" id="start-over-others" hidden></p>
     <p class="warn" id="start-over-policy" hidden></p>
     <p class="run-note" id="start-over-failed" hidden><span class="err" id="start-over-error"></span></p>
     <div class="nav-row">
@@ -271,6 +273,8 @@
     </div>
   </form>
 </dialog>
+
+<p class="warn" id="presence" role="status" hidden></p>
 
 <nav class="steps" aria-label="Tutorial steps">
   <ol class="wrap" id="stepbar"></ol>
@@ -327,10 +331,23 @@
   const POLL_MS = 2000;
   const STEP_KEY = "hush-am-tutorial-step";
   const BASE_KEY = "hush-am-tutorial-rotation-base";
+  // On a page several people share: this browser, the same in all its tabs, and
+  // this page (tab) in it. The dashboard tells each browser of the others only,
+  // and closing one tab leaves the browser's others open.
+  const BROWSER_KEY = "hush-am-tutorial-browser";
+  const PAGE_HEADERS = { "X-Tutorial-Browser": browserId(), "X-Tutorial-Page": randomId() };
+  // How recently another browser was used to say so at the top, and how often
+  // at most to tell the dashboard the reader did something.
+  const PRESENCE_RECENT_S = 15 * 60;
+  const ACTIVE_EVERY_MS = 30000;
   // Opened through kubectl port-forward, rather than at an address of its own.
   const LOCAL_PAGE = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
 
   let status = null;
+  // The other browsers on the page, as the dashboard last said ({ago} each); null
+  // when it doesn't tell, as when presence is off.
+  let others = null;
+  let activeSent = 0;
   let fetchedAt = 0;
   let step = initialStep();
   let lastStory = "";
@@ -831,20 +848,64 @@
   async function poll() {
     const sentIn = generation;
     try {
-      const response = await fetch("/status", { cache: "no-store" });
+      const response = await fetch("/status", { cache: "no-store", headers: PAGE_HEADERS });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const reply = await response.json();
       if (sentIn !== generation) return;
       status = reply;
+      others = Array.isArray(reply.others) ? reply.others : null;
       fetchedAt = Date.now();
       setLive(true, `Live · namespace ${(status.tutorial || {}).namespace || ""}`);
       render();
+      renderPresence();
     } catch (error) {
       if (sentIn === generation) {
         setLive(false, LOCAL_PAGE ? "Dashboard unreachable. Is kubectl port-forward still running?"
           : "Dashboard unreachable. Reload the page.");
       }
     }
+  }
+
+  // ---- Others on the page ---------------------------------------------------
+
+  function randomId() {
+    return Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  function browserId() {
+    try {
+      let id = localStorage.getItem(BROWSER_KEY);
+      if (!id) {
+        id = randomId();
+        localStorage.setItem(BROWSER_KEY, id);
+      }
+      return id;
+    } catch (error) {
+      return randomId();
+    }
+  }
+
+  // When the latest of these was used.
+  function lastActive(list) {
+    const minutes = Math.floor(Math.min(...list.map((o) => o.ago)) / 60);
+    return minutes < 1 ? "just now" : `${minutes} min ago`;
+  }
+
+  function renderPresence() {
+    const recent = (others || []).filter((o) => o.ago <= PRESENCE_RECENT_S);
+    const banner = document.getElementById("presence");
+    banner.hidden = !recent.length;
+    if (!recent.length) return;
+    const who = recent.length === 1 ? "Another browser is" : `${recent.length} other browsers are`;
+    banner.textContent = `⚠ ${who} using this tutorial, last active ${lastActive(recent)}.`;
+  }
+
+  // The reader did something: for others sharing the page to see.
+  function reportActive() {
+    if (!others || Date.now() - activeSent < ACTIVE_EVERY_MS) return;
+    activeSent = Date.now();
+    fetch("/active", { method: "POST", headers: { ...PAGE_HEADERS, "Content-Type": "application/json" }, body: "{}" })
+      .catch(() => {});
   }
 
   function goTo(target) {
@@ -885,6 +946,7 @@
   const startOverError = document.getElementById("start-over-error");
   const startOverFailed = document.getElementById("start-over-failed");
   const startOverPolicy = document.getElementById("start-over-policy");
+  const startOverOthers = document.getElementById("start-over-others");
 
   function openStartOver() {
     // refunds running with a credential got it from a policy, likely the one from
@@ -895,6 +957,13 @@
     if (refunds && refunds.admitted) {
       startOverPolicy.innerHTML = `The refunds policy from step 4 may still be in Hush. If you haven't deleted it, delete it
         in the Hush UI under <b>Access &gt; Policies</b>, or step 2 cannot show an app without a policy.`;
+    }
+    const othersNow = others || [];
+    startOverOthers.hidden = !othersNow.length;
+    if (othersNow.length) {
+      const who = othersNow.length === 1 ? `Another browser was active ${lastActive(othersNow)}`
+        : `${othersNow.length} other browsers were active in the last hour, the latest ${lastActive(othersNow)}`;
+      startOverOthers.textContent = `${who}: starting over restarts the apps for whoever is using ${othersNow.length === 1 ? "it" : "them"} too.`;
     }
     startOverFailed.hidden = true;
     startOverConfirm.disabled = false;
@@ -992,6 +1061,19 @@
   renderStepbar();
   poll();
   setInterval(poll, POLL_MS);
+  // Anything the reader does on the page, reading included, counts as using it.
+  // Not "scroll": the browser fires it too when the page gets shorter under an
+  // unattended tab. Dragging the scrollbar is a pointerdown, keys a keydown.
+  for (const type of ["pointerdown", "keydown", "wheel", "touchmove"]) {
+    window.addEventListener(type, reportActive, { passive: true, capture: true });
+  }
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) reportActive(); });
+  // Closing, or leaving for another page: others needn't wait to see it go.
+  window.addEventListener("pagehide", () => {
+    if (!others) return;
+    fetch("/gone", { method: "POST", keepalive: true, headers: { ...PAGE_HEADERS, "Content-Type": "application/json" },
+      body: "{}" }).catch(() => {});
+  });
   // Between polls, keep the "tried Ns ago" counters moving, without redrawing the rows.
   setInterval(() => {
     document.querySelectorAll(".ago").forEach((el) => { el.textContent = ago(Number(el.dataset.at)); });
